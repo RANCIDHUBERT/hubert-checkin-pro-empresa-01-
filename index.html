@@ -1143,6 +1143,7 @@
         }
       }, (error) => {
         console.error("Error de lectura en Firebase (empleados):", error);
+        try { showToast('No se pudieron leer los empleados', mensajeErrorFirebase(error), 'error'); } catch (_) {}
       });
 
       // 3. Escuchar Configuración Empresarial (Nombre, Clave, Horario y Logo)
