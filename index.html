@@ -3600,7 +3600,7 @@
         pin: pinVal,
         deviceToken: tokenParaServidor,
         realDeviceToken: currentDeviceToken,
-        v: 2,
+        v: 3,
         huella: pruebaHuella.huella || null,
         sinBiometria: pruebaHuella.sinBiometria === true,
         location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
@@ -3615,7 +3615,7 @@
         }
 
         await asegurarSesionAnonima();
-        const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarAsistenciaSegura2');
+const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarAsistenciaSegura3');
         const respuesta = await Promise.race([
           registrarAsistenciaSegura(payloadServidor),
           new Promise((_, reject) => setTimeout(() => reject({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado al enviar' }), 6000))
