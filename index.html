@@ -828,7 +828,7 @@
                 <th class="p-3.5">ID</th>
                 <th class="p-3.5">Nombre</th>
                 <th class="p-3.5">Departamento</th>
-                <th class="p-3.5">Celular Exclusivo (1/1)</th>
+                <th class="p-3.5">Equipos (Máx. 2)</th>
                 <th class="p-3.5 text-right">Acciones</th>
               </tr>
             </thead>
@@ -967,8 +967,7 @@
     // =====================================================================
     const FIREBASE_URL = "https://checador-empresa-6b10a-empresa1.firebaseio.com/";
     const FIREBASE_API_KEY = "AIzaSyC0iIdoo9-vVZOFaBdx_8Oz9tVEfEGG1-Q";
-    const MAX_EQUIPOS_POR_USUARIO = 1; // 1 celular exclusivo por colaborador (no administrador)
-    const DEVICE_OWNER_STORAGE_KEY = 'checkin_e1_device_owner_emp';
+    const MAX_EQUIPOS_POR_USUARIO = 2; // Soporta laptop + celular por colaborador
     let adminUidVerificado = null;
 
     let defaultFirebaseConfig = {
@@ -983,7 +982,6 @@
     let historyRef = null;
     let employeesRef = null;
     let companyConfigRef = null;
-    let secretosRef = null;
 
     try {
       if (typeof firebase !== 'undefined' && !firebase.apps.length) {
@@ -997,7 +995,6 @@
         historyRef = db.ref('historial');
         employeesRef = db.ref('empleados');
         companyConfigRef = db.ref('empresa_config');
-        secretosRef = db.ref('secretos');
       }
     } catch (err) {
       console.warn("Error en inicialización de Firebase:", err);
@@ -1020,165 +1017,12 @@
       return lista;
     }
 
-    function obtenerDuenioLocalCelular() {
-      try {
-        return JSON.parse(localStorage.getItem(DEVICE_OWNER_STORAGE_KEY) || 'null');
-      } catch (_) {
-        return null;
-      }
-    }
-
-    function registrarDuenioLocalCelular(emp) {
-      if (!emp || emp.isAdmin === true) return;
-      try {
-        localStorage.setItem(DEVICE_OWNER_STORAGE_KEY, JSON.stringify({
-          empId: String(emp.id),
-          empName: String(emp.name || ''),
-          deviceToken: currentDeviceToken,
-          linkedAt: Date.now()
-        }));
-      } catch (_) {}
-    }
-
-    function limpiarDuenioLocalCelularSiCoincide(empId) {
-      const actual = obtenerDuenioLocalCelular();
-      if (actual && String(actual.empId) === String(empId)) {
-        try { localStorage.removeItem(DEVICE_OWNER_STORAGE_KEY); } catch (_) {}
-      }
-    }
-
-    function celularOcupadoPorOtroEmpleado(empActual, deviceToken) {
-      if (!empActual || !deviceToken) return null;
-
-      // 1. Verificar en la nube si este equipo ya está vinculado a otro colaborador (no admin)
-      const otroEnNube = empleados.find(e =>
-        e &&
-        String(e.id) !== String(empActual.id) &&
-        e.isAdmin !== true &&
-        obtenerEquiposAutorizados(e).includes(deviceToken)
-      );
-      if (otroEnNube) {
-        return { empId: otroEnNube.id, empName: otroEnNube.name };
-      }
-
-      // 2. Verificar en el almacenamiento local si este teléfono ya fue asignado a un empleado
-      const duenioLocal = obtenerDuenioLocalCelular();
-      if (duenioLocal && String(duenioLocal.empId) !== String(empActual.id) && duenioLocal.deviceToken === deviceToken) {
-        const existeEnCatalogo = empleados.find(e => e && String(e.id) === String(duenioLocal.empId));
-        if (!existeEnCatalogo || existeEnCatalogo.isAdmin !== true) {
-          return {
-            empId: duenioLocal.empId,
-            empName: (existeEnCatalogo && existeEnCatalogo.name) || duenioLocal.empName || duenioLocal.empId
-          };
-        }
-      }
-
-      return null;
-    }
-
     function equipoAutorizadoParaEmp(emp, deviceToken) {
       if (!emp) return false;
       if (emp.isAdmin === true) return true;
-      if (celularOcupadoPorOtroEmpleado(emp, deviceToken)) return false;
       const lista = obtenerEquiposAutorizados(emp);
       if (lista.includes(deviceToken)) return true;
       return lista.length < MAX_EQUIPOS_POR_USUARIO;
-    }
-
-    // =====================================================================
-    // DATOS SECRETOS (PIN, equipos y huellas): viven en /secretos y solo el
-    // administrador puede leerlos. Los celulares de los colaboradores NO.
-    // =====================================================================
-    const CAMPOS_SECRETOS = ['pin', 'registeredDeviceTokens', 'registeredDeviceToken', 'credId', 'credPubKey', 'credAlg', 'credencialesPorEquipo'];
-    let secretosCache = {};
-    let secretosListo = false;
-    let secretosEscuchando = false;
-    let migracionIntentada = false;
-    let pinSesionActiva = '';
-
-    function pinDeSesion(empId) {
-      return (activeLoggedInEmp && activeLoggedInEmp.id === empId && pinSesionActiva) ? pinSesionActiva : '';
-    }
-
-    function sinSecretos(lista) {
-      try {
-        return (Array.isArray(lista) ? lista : []).map((e) => {
-          if (!e || typeof e !== 'object') return e;
-          const c = Object.assign({}, e);
-          CAMPOS_SECRETOS.forEach((k) => { delete c[k]; });
-          return c;
-        });
-      } catch (_) {
-        return [];
-      }
-    }
-
-    function guardarEmpleadosLocal() {
-      try { localStorage.setItem('checkin_e1_employees', JSON.stringify(sinSecretos(empleados))); } catch (_) {}
-    }
-
-    function aplicarSecretosA(emp, clave) {
-      const sc = secretosCache && secretosCache[clave];
-      if (!sc || typeof sc !== 'object') return emp;
-      CAMPOS_SECRETOS.forEach((k) => { delete emp[k]; });
-      CAMPOS_SECRETOS.forEach((k) => {
-        if (sc[k] != null) emp[k] = (k === 'pin') ? String(sc[k]) : sc[k];
-      });
-      return emp;
-    }
-
-    function iniciarEscuchaSecretos() {
-      if (secretosEscuchando || !secretosRef) return;
-      secretosEscuchando = true;
-      secretosRef.on('value', (snap) => {
-        secretosCache = snap.val() || {};
-        secretosListo = true;
-        try {
-          empleados.forEach((e) => {
-            const k = e._key || String(e.id).replace(/[^a-zA-Z0-9]/g, '_');
-            aplicarSecretosA(e, k);
-            e.registeredDeviceTokens = obtenerEquiposAutorizados(e);
-            e.registeredDeviceToken = e.registeredDeviceTokens[0] || null;
-          });
-          renderEmployeesTable();
-          if (selectedEmployeeId) onSelectEmployee(true);
-        } catch (err) {
-          console.warn('Error al combinar datos seguros:', err);
-        }
-      }, (err) => {
-        console.warn('No se pudo leer /secretos:', err && err.code);
-        secretosListo = false;
-        showToast('Datos seguros', 'No se pudieron leer los datos protegidos. Revisa que las reglas nuevas de Firebase estén publicadas.', 'error');
-      });
-    }
-
-    function detenerEscuchaSecretos() {
-      try { if (secretosRef && secretosEscuchando) secretosRef.off('value'); } catch (_) {}
-      secretosEscuchando = false;
-      secretosListo = false;
-      secretosCache = {};
-      migracionIntentada = false;
-    }
-
-    // Mueve PIN/huellas/equipos de /empleados a /secretos (lo hace el servidor).
-    async function migrarSeguridadAdmin() {
-      if (migracionIntentada || !isAdminActive || !navigator.onLine) return;
-      migracionIntentada = true;
-      try {
-        const r = await firebase.functions().httpsCallable('migrarSeguridad2')();
-        const n = r && r.data ? r.data.movidos : 0;
-        if (n > 0) showToast('Datos protegidos', `Se movieron ${n} colaborador(es) a una zona privada (PIN y huellas).`, 'success');
-      } catch (e) {
-        console.warn('Migración de seguridad no disponible:', e && e.code, e && e.message);
-      }
-    }
-
-    function esperarDatosSeguros() {
-      if (isAdminActive && !secretosListo) {
-        alert('Espera un momento: se están cargando los datos protegidos. Inténtalo de nuevo en unos segundos.');
-        return true;
-      }
-      return false;
     }
 
     async function asegurarSesionAnonima() {
@@ -1272,12 +1116,11 @@
                   pin: v.pin != null ? String(v.pin) : v.pin,
                   isAdmin: v.isAdmin === true
                 });
-                aplicarSecretosA(empNorm, k);
                 empNorm.registeredDeviceTokens = obtenerEquiposAutorizados(empNorm);
                 empNorm.registeredDeviceToken = empNorm.registeredDeviceTokens[0] || null;
                 return empNorm;
               });
-            guardarEmpleadosLocal();
+            localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
           } else {
             empleados = [];
             localStorage.removeItem('checkin_e1_employees');
@@ -1511,7 +1354,7 @@
 
     const currentDeviceToken = obtenerDeviceToken();
 
-    let empleados = sinSecretos(JSON.parse(localStorage.getItem('checkin_e1_employees')) || []);
+    let empleados = JSON.parse(localStorage.getItem('checkin_e1_employees')) || [];
     let historial = (JSON.parse(localStorage.getItem('checkin_e1_history')) || []).filter(h => h && h.eventType !== 'Login Empresa');
     localStorage.removeItem('checkin_e1_admin_pin');
     
@@ -1828,10 +1671,8 @@
 
       let claveCorrecta = false;
       if (companyPasswordFromServer && companyPassword) {
-        // Con internet: se compara contra la clave vigente en la nube
         claveCorrecta = (ingresadaEmpresa === companyPassword);
       } else if (companyPasswordHashCache) {
-        // Sin internet: se compara contra la huella guardada en este equipo
         const hIngresada = await hashClaveEmpresa(ingresadaEmpresa);
         claveCorrecta = (hIngresada !== '' && hIngresada === companyPasswordHashCache);
       } else {
@@ -1857,31 +1698,16 @@
         return;
       }
 
-      const otroDuenio = celularOcupadoPorOtroEmpleado(empObj, currentDeviceToken);
-      if (otroDuenio) {
-        alert(`Este celular ya está registrado con huella a nombre de ${otroDuenio.empName} (${otroDuenio.empId}). No se permite registrar a otro colaborador en el mismo teléfono.`);
+      if (empObj.pin && ingresadoPinEmp !== empObj.pin) {
+        alert('PIN de colaborador incorrecto.');
         if (empPinInput) empPinInput.value = '';
         return;
       }
 
-      if (!empObj.isAdmin) {
-        const equiposEmp = obtenerEquiposAutorizados(empObj);
-        if (equiposEmp.length >= MAX_EQUIPOS_POR_USUARIO && !equiposEmp.includes(currentDeviceToken)) {
-          alert('Tu usuario ya tiene un celular vinculado. Solicita al administrador desvincular el equipo anterior antes de usar otro.');
-          if (empPinInput) empPinInput.value = '';
-          return;
-        }
-      }
-
-      const resAcceso = await accederColaboradorServidor(empObj, ingresadoPinEmp);
-      if (!resAcceso.ok) {
+      const resHuellaLogin = await validarHuellaColaborador(empObj);
+      if (!resHuellaLogin.ok) {
         if (empPinInput) empPinInput.value = '';
         return;
-      }
-      pinSesionActiva = ingresadoPinEmp;
-      empObj._vinculado = resAcceso.vinculado === true;
-      if (!empObj.isAdmin) {
-        registrarDuenioLocalCelular(empObj);
       }
 
       isCompanyLoggedIn = true;
@@ -1904,8 +1730,6 @@
 
     function cerrarSesionEmpresa() {
       if (confirm('¿Deseas cerrar la sesión de la empresa y bloquear la aplicación?')) {
-        detenerEscuchaSecretos();
-        pinSesionActiva = '';
         isCompanyLoggedIn = false;
         activeLoggedInEmp = null;
         isAdminActive = false;
@@ -2248,7 +2072,6 @@
     }
 
     async function cerrarSesionAdmin() {
-      detenerEscuchaSecretos();
       isAdminActive = false;
       adminUidVerificado = null;
       document.getElementById('admin-section').classList.add('hidden');
@@ -2322,8 +2145,6 @@
       adminUidVerificado = cred.user.uid;
       cerrarModalAdminLogin();
       isAdminActive = true;
-      iniciarEscuchaSecretos();
-      migrarSeguridadAdmin();
       document.getElementById('admin-section').classList.remove('hidden');
       document.getElementById('btn-admin-text').innerText = 'Salir de Admin';
       document.getElementById('company-login-overlay')?.classList.add('hidden');
@@ -2477,7 +2298,7 @@
           await employeesRef.child(emp._key || empId.replace(/[^a-zA-Z0-9]/g, '_')).update(updateData);
         }
         Object.assign(emp, updateData);
-        guardarEmpleadosLocal();
+        localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
         renderTurnosTable();
         renderHoursTable();
         actualizarBadgeHorario();
@@ -2512,7 +2333,7 @@
         delete emp.turnoEntrada;
         delete emp.turnoSalida;
         delete emp.turnoTolerancia;
-        guardarEmpleadosLocal();
+        localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
         renderTurnosTable();
         renderHoursTable();
         actualizarBadgeHorario();
@@ -2678,8 +2499,8 @@
       onSelectEmployee(true);
       const pinContainer = document.getElementById('pin-input-container');
       const pinInput = document.getElementById('employee-pin-input');
-      if (pinInput && (empObj.pin || pinDeSesion(empObj.id))) {
-        pinInput.value = empObj.pin || pinDeSesion(empObj.id);
+      if (pinInput && empObj.pin) {
+        pinInput.value = empObj.pin;
       }
       if (pinContainer) {
         pinContainer.classList.add('hidden');
@@ -2704,8 +2525,8 @@
       onSelectEmployee(true);
       const pinContainer = document.getElementById('pin-input-container');
       const pinInput = document.getElementById('employee-pin-input');
-      if (pinInput && (empObj.pin || pinDeSesion(empObj.id))) {
-        pinInput.value = empObj.pin || pinDeSesion(empObj.id);
+      if (pinInput && empObj.pin) {
+        pinInput.value = empObj.pin;
       }
       if (pinContainer) {
         pinContainer.classList.add('hidden');
@@ -2768,20 +2589,17 @@
       const emp = empleados.find(e => e.id === selectedEmployeeId);
       if (emp) {
         const equipos = obtenerEquiposAutorizados(emp);
-        const esteEquipoEnlazado = equipos.includes(currentDeviceToken) || Boolean(activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp._vinculado === true);
+        const esteEquipoEnlazado = equipos.includes(currentDeviceToken);
 
-        const otroDuenioCard = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
         let statusDispositivo = '';
         if (emp.isAdmin) {
           statusDispositivo = '<span class="text-yellow-300 font-semibold">🛡️ Administrador: acceso habilitado en laptop y celular</span>';
-        } else if (otroDuenioCard) {
-          statusDispositivo = `<span class="text-rose-400 font-bold">⛔ Celular bloqueado: pertenece a ${otroDuenioCard.empName} (${otroDuenioCard.empId})</span>`;
         } else if (esteEquipoEnlazado) {
-          statusDispositivo = `<span class="text-yellow-400">✓ Celular exclusivo autorizado (1/1)</span>`;
+          statusDispositivo = `<span class="text-yellow-400">✓ Equipo autorizado (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} vinculados)</span>`;
         } else if (equipos.length < MAX_EQUIPOS_POR_USUARIO) {
-          statusDispositivo = `<span class="text-zinc-200">+ Este celular se vinculará exclusivamente a tu huella al marcar</span>`;
+          statusDispositivo = `<span class="text-zinc-200">+ Este equipo se vinculará al marcar (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} usados)</span>`;
         } else {
-          statusDispositivo = `<span class="text-rose-400 font-bold">⚠️ Ya tienes otro celular vinculado (1/1). Pide desvincularlo al administrador.</span>`;
+          statusDispositivo = `<span class="text-rose-400 font-bold">⚠️ Límite de ${MAX_EQUIPOS_POR_USUARIO} equipos alcanzado (laptop/celular)</span>`;
         }
 
         const completadosHoy = obtenerEventosRegistradosHoy(emp.id);
@@ -2810,7 +2628,7 @@
           </div>
         `;
         if (activeLoggedInEmp && activeLoggedInEmp.id === emp.id && !isAdminActive) {
-          if (pinInput && (emp.pin || pinDeSesion(emp.id))) pinInput.value = emp.pin || pinDeSesion(emp.id);
+          if (pinInput && emp.pin) pinInput.value = emp.pin;
           pinContainer.classList.add('hidden');
         } else {
           pinContainer.classList.remove('hidden');
@@ -2864,12 +2682,10 @@
       const btn = document.getElementById('btn-submit-checkin');
       if (!btn) return;
       let pinVal = document.getElementById('employee-pin-input')?.value || '';
-      if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId) {
-        pinVal = activeLoggedInEmp.pin || pinDeSesion(activeLoggedInEmp.id);
+      if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId && activeLoggedInEmp.pin) {
+        pinVal = activeLoggedInEmp.pin;
       }
-      const empCheck = empleados.find(e => e.id === selectedEmployeeId);
-      const celularLibre = !empCheck || !celularOcupadoPorOtroEmpleado(empCheck, currentDeviceToken);
-      const permitido = selectedEmployeeId && selectedEventType && celularLibre && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
+      const permitido = selectedEmployeeId && selectedEventType && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
 
       if (permitido && pinVal.length >= 4) {
         btn.disabled = false;
@@ -2964,48 +2780,8 @@
       }
     }
 
-    function credIdLocal(empId) {
-      try { return (JSON.parse(localStorage.getItem('checkin_e1_cred_ids') || '{}') || {})[empId] || null; } catch (_) { return null; }
-    }
-
-    function guardarCredIdLocal(empId, credId) {
-      try {
-        const m = JSON.parse(localStorage.getItem('checkin_e1_cred_ids') || '{}') || {};
-        m[empId] = credId;
-        localStorage.setItem('checkin_e1_cred_ids', JSON.stringify(m));
-      } catch (_) {}
-    }
-
-    // El reto de la huella es el SHA-256 de "acción|empleado|equipo|hora":
-    // la firma queda amarrada a este registro exacto y el servidor la comprueba.
-    async function retoDe(accion, empId, ts) {
-      const texto = `${accion}|${empId}|${currentDeviceToken}|${ts}`;
-      return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto)));
-    }
-
-    async function firmarConHuella(emp, accion, ts, credId) {
-      const challenge = await retoDe(accion, emp.id, ts);
-      const assertion = await navigator.credentials.get({
-        publicKey: {
-          challenge,
-          rpId: location.hostname,
-          allowCredentials: [{ type: 'public-key', id: b64uDecode(credId), transports: ['internal'] }],
-          userVerification: 'required',
-          timeout: 60000
-        }
-      });
-      const r = assertion.response;
-      return {
-        tipo: 'assert',
-        credId: b64uEncode(assertion.rawId),
-        clientDataJSON: b64uEncode(r.clientDataJSON),
-        authenticatorData: b64uEncode(r.authenticatorData),
-        signature: b64uEncode(r.signature)
-      };
-    }
-
-    async function enrolarConHuella(emp, accion, ts) {
-      const challenge = await retoDe(accion, emp.id, ts);
+    async function enrolarHuella(emp) {
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
       const userId = new TextEncoder().encode(emp.id).slice(0, 64);
       const cred = await navigator.credentials.create({
         publicKey: {
@@ -3024,138 +2800,125 @@
       });
       const resp = cred.response;
       const pub = resp.getPublicKey && resp.getPublicKey();
+      const alg = resp.getPublicKeyAlgorithm ? resp.getPublicKeyAlgorithm() : -7;
       if (!pub) throw new Error('El navegador no entregó la llave pública.');
       return {
-        tipo: 'enroll',
         credId: b64uEncode(cred.rawId),
-        publicKey: b64uEncode(pub),
-        alg: resp.getPublicKeyAlgorithm ? resp.getPublicKeyAlgorithm() : -7,
-        clientDataJSON: b64uEncode(resp.clientDataJSON)
+        credPubKey: b64uEncode(pub),
+        credAlg: alg
       };
     }
 
-    // Pide al servidor qué hace falta (verificar o vincular) y obtiene la prueba de huella obligatoria.
-    async function prepararPruebaHuella(emp, accion, ts) {
-      if (emp.isAdmin) return { ok: true, huella: null };
+    async function verificarHuella(emp) {
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          rpId: location.hostname,
+          allowCredentials: [{ type: 'public-key', id: b64uDecode(emp.credId), transports: ['internal'] }],
+          userVerification: 'required',
+          timeout: 60000
+        }
+      });
 
-      const otroDuenio = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
-      if (otroDuenio) {
-        showToast(
-          'Celular ya registrado',
-          `Este equipo pertenece a ${otroDuenio.empName} (${otroDuenio.empId}). Cada empleado debe usar su propio celular.`,
-          'error'
-        );
-        return { ok: false };
+      const r = assertion.response;
+      if (b64uEncode(assertion.rawId) !== emp.credId) return false;
+
+      const clientData = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+      if (clientData.type !== 'webauthn.get') return false;
+      if (clientData.challenge !== b64uEncode(challenge)) return false;
+      if (clientData.origin !== location.origin) return false;
+
+      const authData = new Uint8Array(r.authenticatorData);
+      if (!(authData[32] & 0x04)) return false;
+
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON));
+      const signed = new Uint8Array(authData.length + 32);
+      signed.set(authData, 0);
+      signed.set(hash, authData.length);
+
+      const spki = b64uDecode(emp.credPubKey);
+      if (emp.credAlg === -257) {
+        const key = await crypto.subtle.importKey('spki', spki, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+        return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, r.signature, signed);
+      }
+      const key = await crypto.subtle.importKey('spki', spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(new Uint8Array(r.signature)), signed);
+    }
+
+    function obtenerCredencialEquipo(emp) {
+      if (!emp) return null;
+      if (emp.credencialesPorEquipo && emp.credencialesPorEquipo[currentDeviceToken]) {
+        return emp.credencialesPorEquipo[currentDeviceToken];
+      }
+      if (emp.credId && emp.credPubKey) {
+        const equipos = obtenerEquiposAutorizados(emp);
+        if (equipos.length === 0 || equipos[0] === currentDeviceToken) {
+          return { credId: emp.credId, credPubKey: emp.credPubKey, credAlg: emp.credAlg };
+        }
+      }
+      return null;
+    }
+
+    async function validarHuellaColaborador(emp, opciones = {}) {
+      const disponible = await biometriaDisponible();
+      if (!disponible) {
+        if (opciones.avisarNoDisponible) {
+          showToast('Sin sensor biométrico', 'Este dispositivo/navegador no tiene huella o bloqueo activo; se validará con PIN y GPS.', 'info');
+        }
+        return { ok: true, verificada: false };
       }
 
-      let modo = null;
-      let credId = credIdLocal(emp.id);
-      if (navigator.onLine) {
-        try {
-          await asegurarSesionAnonima();
-          const info = await Promise.race([
-            firebase.functions().httpsCallable('consultarAccesoColaborador2')({ empleadoId: emp.id, realDeviceToken: currentDeviceToken }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))
-          ]);
-          const d = (info && info.data) || {};
-          modo = d.modo || null;
-          if (d.credId) { credId = d.credId; guardarCredIdLocal(emp.id, credId); }
-          if (modo === 'VINCULAR') credId = null;
-        } catch (_) { /* seguimos con lo que este equipo recuerde */ }
-      }
-      if (modo === 'LIMITE') {
-        showToast('Celular no autorizado', 'Ya tienes un celular vinculado. Pide al administrador desvincular el anterior.', 'error');
-        return { ok: false };
-      }
-      if (!(await biometriaDisponible())) {
-        showToast(
-          'Huella no disponible',
-          'Este navegador o dispositivo no tiene huella/biometría activa. Abre la app en Chrome móvil con bloqueo biométrico habilitado.',
-          'error'
-        );
-        return { ok: false };
-      }
       try {
-        if (credId) {
-          showToast('Verifica tu huella', 'Coloca tu huella registrada para confirmar tu identidad.', 'info');
-          return { ok: true, huella: await firmarConHuella(emp, accion, ts, credId) };
+        const credEquipo = obtenerCredencialEquipo(emp);
+        if (credEquipo && credEquipo.credId && credEquipo.credPubKey) {
+          const empConCred = Object.assign({}, emp, credEquipo);
+          const ok = await verificarHuella(empConCred);
+          if (!ok) {
+            showToast('Huella No Válida', 'No se pudo verificar tu identidad. Intenta de nuevo.', 'error');
+            return { ok: false, verificada: false };
+          }
+          return { ok: true, verificada: true };
         }
+
         if (!navigator.onLine) {
-          showToast('Conéctate a internet', 'La primera vez necesitas internet para vincular tu huella y este celular.', 'error');
-          return { ok: false };
+          return { ok: true, verificada: false };
         }
-        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para registrar tu huella exclusiva en este celular.', 'info');
-        return { ok: true, huella: await enrolarConHuella(emp, accion, ts) };
+
+        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincular tu huella en este celular.', 'info');
+        const datos = await enrolarHuella(emp);
+        const credencialesPorEquipo = Object.assign({}, emp.credencialesPorEquipo || {});
+        credencialesPorEquipo[currentDeviceToken] = datos;
+
+        const actualizacion = {
+          credId: emp.credId || datos.credId,
+          credPubKey: emp.credPubKey || datos.credPubKey,
+          credAlg: emp.credAlg || datos.credAlg,
+          credencialesPorEquipo
+        };
+        Object.assign(emp, actualizacion);
+        localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
+
+        if (employeesRef) {
+          await asegurarSesionAnonima();
+          try {
+            await employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update(actualizacion);
+          } catch (fbErr) {
+            console.error('Error al guardar huella en Firebase:', fbErr);
+            showToast('Huella local (revisar reglas nube)', 'La huella se validó en el teléfono, pero Firebase bloqueó guardarla: ' + mensajeErrorFirebase(fbErr), 'error');
+          }
+        }
+        renderEmployeesTable();
+        showToast('Huella vinculada', 'Tu huella quedó registrada y activa en este dispositivo.', 'success');
+        return { ok: true, verificada: true };
       } catch (err) {
         console.warn('Error biometría:', err);
         const cancelado = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');
-        showToast('Huella requerida', cancelado
-          ? 'Se canceló la verificación de huella. No se registró el movimiento.'
-          : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido'), 'error');
-        return { ok: false };
-      }
-    }
-
-    async function hashPinLocal(empId, pin) {
-      const datos = new TextEncoder().encode(`pinlocal|${empId}|${currentDeviceToken}|${pin}`);
-      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', datos));
-      return Array.from(h).map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    // Entrar sin internet: solo si este equipo ya entró antes con conexión.
-    async function accederColaboradorOffline(emp, pin) {
-      let guardado = null;
-      try { guardado = localStorage.getItem('checkin_e1_login_hash_' + emp.id); } catch (_) {}
-      if (!guardado || guardado !== await hashPinLocal(emp.id, pin)) {
-        alert('Sin internet no se puede validar tu PIN. Conéctate una vez para entrar; después podrás hacerlo sin datos.');
-        return { ok: false };
-      }
-      const credId = credIdLocal(emp.id);
-      if (!emp.isAdmin) {
-        if (!credId || !(await biometriaDisponible())) {
-          showToast('Huella requerida', 'Este celular aún no tiene una huella vinculada para entrar sin conexión.', 'error');
-          return { ok: false };
-        }
-        try {
-          await firmarConHuella(emp, 'login', Date.now(), credId);
-        } catch (err) {
-          showToast('Huella requerida', 'Se canceló la verificación de huella o código de seguridad.', 'error');
-          return { ok: false };
-        }
-      }
-      return { ok: true, vinculado: Boolean(credId) };
-    }
-
-    // Entrar como colaborador: PIN + equipo + huella, todo validado por el servidor.
-    async function accederColaboradorServidor(emp, pin) {
-      if (!navigator.onLine) return accederColaboradorOffline(emp, pin);
-      const ts = obtenerHoraActualCorregida().getTime();
-      const prueba = await prepararPruebaHuella(emp, 'login', ts);
-      if (!prueba.ok) return { ok: false };
-      try {
-        await asegurarSesionAnonima();
-        const iniciar = firebase.functions().httpsCallable('iniciarSesionColaborador2');
-        const resp = await Promise.race([
-          iniciar({
-            empleadoId: emp.id,
-            pin: pin,
-            realDeviceToken: currentDeviceToken,
-            ts: ts,
-            huella: prueba.huella || null,
-            sinBiometria: prueba.sinBiometria === true
-          }),
-          new Promise((_, rej) => setTimeout(() => rej({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado' }), 15000))
-        ]);
-        const dat = (resp && resp.data) || {};
-        if (dat.credId) guardarCredIdLocal(emp.id, dat.credId);
-        try { localStorage.setItem('checkin_e1_login_hash_' + emp.id, await hashPinLocal(emp.id, pin)); } catch (_) {}
-        return { ok: true, vinculado: dat.vinculado === true };
-      } catch (err) {
-        const code = (err && err.code) || '';
-        const esRed = !navigator.onLine || ['functions/internal', 'functions/unavailable', 'functions/deadline-exceeded'].includes(code) || /network|offline|fetch|timeout|agotado|failed|cors/i.test((err && err.message) || '');
-        if (esRed) return accederColaboradorOffline(emp, pin);
-        alert((err && err.message) ? err.message : 'No se pudo validar tu acceso.');
-        return { ok: false };
+        const msg = cancelado
+          ? 'Se canceló la verificación de huella o código de seguridad.'
+          : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido');
+        showToast('Huella requerida', msg, 'error');
+        return { ok: false, verificada: false };
       }
     }
 
@@ -3476,7 +3239,6 @@
         return;
       }
 
-      // 1. Verificar que no se repita un evento ya registrado hoy ni un paso anterior
       const motivoBloqueo = validarEventoPermitidoHoy(emp.id, selectedEventType);
       if (motivoBloqueo) {
         showToast('Registro bloqueado', motivoBloqueo, 'error');
@@ -3485,7 +3247,7 @@
         return;
       }
 
-      const pinVal = (document.getElementById('employee-pin-input')?.value || '') || ((activeLoggedInEmp && activeLoggedInEmp.id === emp.id) ? (activeLoggedInEmp.pin || pinDeSesion(emp.id)) : '');
+      const pinVal = (document.getElementById('employee-pin-input')?.value || '') || ((activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp.pin) ? activeLoggedInEmp.pin : '');
 
       if (emp.pin && pinVal !== emp.pin) {
         showToast('PIN Incorrecto', 'El PIN de empleado ingresado no coincide.', 'error');
@@ -3494,33 +3256,26 @@
         return;
       }
 
-      // Huella verificada por el SERVIDOR: la firma queda amarrada a este registro exacto
-      const ahoraHuella = obtenerHoraActualCorregida();
-      const tsHuella = ahoraHuella.getTime();
-      let resHuellaCheckin = { ok: true, verificada: false };
-      let pruebaHuella = { ok: true, huella: null };
+      // Validar huella biométrica del colaborador sin disparar creación de llave/passkey en cada registro
+      let resHuellaCheckin = { ok: true, verificada: Boolean(obtenerCredencialEquipo(emp)) };
       if (!emp.isAdmin) {
-        pruebaHuella = await prepararPruebaHuella(emp, 'asistencia:' + selectedEventType, tsHuella);
-        if (!pruebaHuella.ok) {
+        resHuellaCheckin = await validarHuellaColaborador(emp);
+        if (!resHuellaCheckin.ok) {
           checkCanSubmit();
           return;
         }
-        resHuellaCheckin = { ok: true, verificada: Boolean(pruebaHuella.huella) };
       } else {
-        resHuellaCheckin = { ok: true, verificada: true };
-      }
-
-      // 2. Verificar que este celular no pertenezca a otro empleado y que este empleado no tenga otro celular
-      const otroDuenioReg = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
-      if (otroDuenioReg) {
-        showToast(
-          'Celular bloqueado',
-          `Este celular ya está vinculado a ${otroDuenioReg.empName} (${otroDuenioReg.empId}). No puedes registrar otro empleado aquí.`,
-          'error'
-        );
-        document.getElementById('employee-pin-input').value = '';
-        checkCanSubmit();
-        return;
+        const credAdmin = obtenerCredencialEquipo(emp);
+        if (credAdmin && credAdmin.credId && credAdmin.credPubKey && await biometriaDisponible()) {
+          try {
+            const okAdminBio = await verificarHuella(Object.assign({}, emp, credAdmin));
+            resHuellaCheckin = { ok: true, verificada: Boolean(okAdminBio) };
+          } catch (_) {
+            resHuellaCheckin = { ok: true, verificada: true };
+          }
+        } else {
+          resHuellaCheckin = { ok: true, verificada: true };
+        }
       }
 
       const equiposActuales = obtenerEquiposAutorizados(emp);
@@ -3528,21 +3283,11 @@
 
       if (!emp.isAdmin && !yaAutorizado && equiposActuales.length >= MAX_EQUIPOS_POR_USUARIO) {
         showToast(
-          'Celular no autorizado',
-          'Tu cuenta ya tiene otro celular registrado. Solicita al administrador desvincularlo.',
+          'Límite de 2 dispositivos',
+          'Ya tienes 2 equipos registrados (laptop y celular). Pide al administrador desvincular uno.',
           'error'
         );
         document.getElementById('employee-pin-input').value = '';
-        checkCanSubmit();
-        return;
-      }
-
-      if (!emp.isAdmin && !resHuellaCheckin.verificada) {
-        showToast(
-          'Huella requerida',
-          'Debes validar tu huella biométrica para completar el registro.',
-          'error'
-        );
         checkCanSubmit();
         return;
       }
@@ -3587,22 +3332,31 @@
         }
       }
 
-      // El servidor es quien vincula los equipos (el celular ya no escribe en /empleados)
+      if (!yaAutorizado && (emp.isAdmin || equiposActuales.length < MAX_EQUIPOS_POR_USUARIO)) {
+        const nuevosEquipos = [...equiposActuales, currentDeviceToken];
+        emp.registeredDeviceTokens = nuevosEquipos;
+        emp.registeredDeviceToken = nuevosEquipos[0];
+        localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
+
+        if (employeesRef && navigator.onLine) {
+          employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update({
+            registeredDeviceTokens: nuevosEquipos,
+            registeredDeviceToken: nuevosEquipos[0]
+          }).catch(() => {});
+        }
+      }
 
       const tokenParaServidor = (emp.isAdmin || yaAutorizado || equiposActuales.length === 0)
         ? (emp.registeredDeviceToken || currentDeviceToken)
         : currentDeviceToken;
 
-      const ahoraLocal = ahoraHuella;
+      const ahoraLocal = obtenerHoraActualCorregida();
       const payloadServidor = {
         empleadoId: emp.id,
         tipo: selectedEventType,
         pin: pinVal,
         deviceToken: tokenParaServidor,
         realDeviceToken: currentDeviceToken,
-        v: 3,
-        huella: pruebaHuella.huella || null,
-        sinBiometria: pruebaHuella.sinBiometria === true,
         location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
         offlineTimestamp: ahoraLocal.getTime(),
         offlineDate: formatoFechaLocal(ahoraLocal),
@@ -3615,14 +3369,12 @@
         }
 
         await asegurarSesionAnonima();
-const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarAsistenciaSegura3');
+        const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarAsistenciaSegura2');
         const respuesta = await Promise.race([
           registrarAsistenciaSegura(payloadServidor),
           new Promise((_, reject) => setTimeout(() => reject({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado al enviar' }), 6000))
         ]);
 
-        if (pruebaHuella.huella && pruebaHuella.huella.tipo === 'enroll') guardarCredIdLocal(emp.id, pruebaHuella.huella.credId);
-        if (!emp.isAdmin) registrarDuenioLocalCelular(emp);
         const record = respuesta.data.record;
         let tolResult = (record && record.toleranciaStatus) || { retardo: false, minutosDelay: 0, statusLabel: 'N/A' };
 
@@ -3647,10 +3399,6 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
         if (record) {
           record.deviceToken = currentDeviceToken;
           record.huellaVerificada = resHuellaCheckin.verificada;
-          if (!historial.some(h => h.id === record.id && h.empId === record.empId && h.eventType === record.eventType)) {
-            historial.unshift(record);
-          }
-          localStorage.setItem('checkin_e1_history', JSON.stringify(historial));
 
           if (resHuellaCheckin.verificada && historyRef && record.id) {
             historyRef.once('value', (snap) => {
@@ -3664,6 +3412,10 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
               }
             });
           }
+          if (!historial.some(h => h.id === record.id && h.empId === record.empId && h.eventType === record.eventType)) {
+            historial.unshift(record);
+          }
+          localStorage.setItem('checkin_e1_history', JSON.stringify(historial));
         }
 
         playSuccessSound();
@@ -3679,6 +3431,7 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
 
         selectedEventType = '';
         document.querySelectorAll('.event-btn').forEach(b => b.classList.remove('border-yellow-400', 'bg-zinc-900', 'ring-2', 'ring-yellow-400/50'));
+        
         renderEmployeeSelect();
         if (emp.isAdmin) {
           activeLoggedInEmp = emp;
@@ -3741,6 +3494,7 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
 
           selectedEventType = '';
           document.querySelectorAll('.event-btn').forEach(b => b.classList.remove('border-yellow-400', 'bg-zinc-900', 'ring-2', 'ring-yellow-400/50'));
+
           renderEmployeeSelect();
           if (activeLoggedInEmp && !isAdminActive) {
             fijarColaboradorSesionActiva(activeLoggedInEmp);
@@ -3900,11 +3654,11 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
       const visibles = filtered.slice(0, MAX_FILAS_HISTORIAL);
 
       tbody.innerHTML = visibles.map(item => {
-        let badgeColor = 'bg-zinc-800 text-yellow-300 border-yellow-400/30';
+        let badgeColor = 'bg-yellow-400/15 text-yellow-300 border-yellow-400/30';
         if (item.eventType === 'Entrada') badgeColor = 'bg-yellow-400 text-zinc-950 border-yellow-300 font-bold';
         if (item.eventType === 'Salida Comer') badgeColor = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
-        if (item.eventType === 'Salida') badgeColor = 'bg-zinc-800 text-zinc-200 border-zinc-700';
-        if (item.eventType === 'Vacaciones') badgeColor = 'bg-yellow-400/15 text-yellow-300 border-yellow-400/40 font-bold';
+        if (item.eventType === 'Salida') badgeColor = 'bg-zinc-800 text-zinc-100 border-zinc-600 font-bold';
+        if (item.eventType === 'Vacaciones') badgeColor = 'bg-yellow-400/20 text-yellow-300 border-yellow-400/40 font-bold';
         if (item.eventType === 'Incapacidad') badgeColor = 'bg-zinc-800 text-yellow-300 border-yellow-400/30 font-bold';
         if (item.eventType === 'Permiso') badgeColor = 'bg-zinc-800 text-yellow-300 border-yellow-400/30 font-bold';
         if (item.eventType && item.eventType.includes('Falta')) badgeColor = 'bg-red-900/60 text-red-200 border-red-500 font-bold';
@@ -3934,7 +3688,7 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
         let horasBadge = '-';
         if (item.eventType === 'Salida') {
           const msCalculados = calcularHorasTrabajadasPorDia(item.empId, item.date);
-          horasBadge = `<span class="px-2 py-0.5 bg-yellow-400/15 text-yellow-300 border border-yellow-400/30 rounded font-mono font-bold">${formatearMsAHorasMinutos(msCalculados)}</span>`;
+          horasBadge = `<span class="px-2 py-0.5 bg-yellow-400/10 text-yellow-300 border border-yellow-400/30 rounded font-mono font-bold">${formatearMsAHorasMinutos(msCalculados)}</span>`;
         }
 
         return `
@@ -3952,7 +3706,7 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
             <td class="p-3.5">${horasBadge}</td>
             <td class="p-3.5">
               ${hasGps ? `
-                <a href="${mapsUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 text-yellow-400 hover:text-yellow-300 border border-yellow-400/30 rounded-md text-xs font-medium transition">
+                <a href="${mapsUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-yellow-400 hover:text-yellow-300 border border-zinc-700 rounded-md text-xs font-medium transition">
                   <i data-lucide="map-pin" class="w-3.5 h-3.5 text-yellow-400"></i>
                   <span>Ver Mapa</span>
                 </a>
@@ -4228,11 +3982,11 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
         const numHuellas = emp.credencialesPorEquipo ? Object.keys(emp.credencialesPorEquipo).length : (emp.credId ? 1 : (huellaEnHistorial ? 1 : 0));
         const tieneHuella = Boolean(emp.credId || numHuellas > 0 || huellaEnHistorial);
         const huellaBadge = tieneHuella
-          ? `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 mt-1 sm:mt-0 sm:ml-1.5 rounded-md text-xs font-semibold bg-yellow-400/15 text-yellow-300 border border-yellow-400/30"><i data-lucide="fingerprint" class="w-3.5 h-3.5 text-yellow-400"></i> Huella${numHuellas > 1 ? ' (' + numHuellas + ')' : ''}</span>`
+          ? `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 ml-1.5 rounded-md text-xs font-semibold bg-zinc-800 text-yellow-300 border border-yellow-400/30"><i data-lucide="fingerprint" class="w-3 h-3"></i> Huella${numHuellas > 1 ? ' (' + numHuellas + ')' : ''}</span>`
           : '';
 
         const photoImg = emp.photo 
-          ? `<img src="${emp.photo}" class="w-9 h-9 rounded-full object-cover border border-yellow-400/60">`
+          ? `<img src="${emp.photo}" class="w-9 h-9 rounded-full object-cover border border-yellow-400">`
           : `<div class="w-9 h-9 rounded-full medallion-badge flex items-center justify-center text-yellow-400"><i data-lucide="user" class="w-5 h-5"></i></div>`;
 
         return `
@@ -4244,11 +3998,11 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
             <td class="p-3.5">${deviceBadge}${huellaBadge}</td>
             <td class="p-3.5 text-right flex justify-end gap-2">
               ${tieneDispositivo ? `
-                <button onclick="desvincularDispositivo('${emp.id}')" class="p-1.5 bg-yellow-400/15 text-yellow-400 hover:bg-yellow-400 hover:text-zinc-950 rounded-lg transition" title="Desvincular Laptop y Celular">
+                <button onclick="desvincularDispositivo('${emp.id}')" class="p-1.5 bg-yellow-400/15 text-yellow-300 hover:bg-yellow-400 hover:text-zinc-950 rounded-lg transition" title="Desvincular Laptop y Celular">
                   <i data-lucide="smartphone-nfc" class="w-4 h-4"></i>
                 </button>
               ` : ''}
-              <button onclick="prepararEdicionEmpleado(${index})" class="p-1.5 bg-zinc-800 text-yellow-300 hover:bg-yellow-400 hover:text-zinc-950 rounded-lg transition" title="Editar / Cambiar PIN / Foto">
+              <button onclick="prepararEdicionEmpleado(${index})" class="p-1.5 bg-zinc-800 text-yellow-400 hover:bg-yellow-400 hover:text-zinc-950 rounded-lg transition" title="Editar / Cambiar PIN / Foto">
                 <i data-lucide="edit-3" class="w-4 h-4"></i>
               </button>
               <button onclick="eliminarEmpleado('${emp.id}')" class="p-1.5 bg-rose-600/20 text-rose-400 hover:bg-rose-600 hover:text-white rounded-lg transition" title="Eliminar">
@@ -4292,12 +4046,14 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, width, height);
 
-          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.72);
+          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.8);
           document.getElementById('emp-photo-base64').value = compressedBase64;
-          
-          const preview = document.getElementById('emp-photo-preview-container');
-          preview.innerHTML = `<img src="${compressedBase64}" class="w-full h-full object-cover">`;
-          document.getElementById('btn-remove-photo').classList.remove('hidden');
+
+          const previewContainer = document.getElementById('emp-photo-preview-container');
+          if (previewContainer) {
+            previewContainer.innerHTML = `<img src="${compressedBase64}" class="w-full h-full object-cover">`;
+          }
+          document.getElementById('btn-remove-photo')?.classList.remove('hidden');
         };
         img.src = e.target.result;
       };
@@ -4307,285 +4063,283 @@ const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarA
     function removerFotoSeleccionada() {
       document.getElementById('emp-photo-base64').value = '';
       document.getElementById('emp-photo-file').value = '';
-      document.getElementById('emp-photo-preview-container').innerHTML = `<i data-lucide="image" class="w-6 h-6 text-yellow-400"></i>`;
-      document.getElementById('btn-remove-photo').classList.add('hidden');
+      const previewContainer = document.getElementById('emp-photo-preview-container');
+      if (previewContainer) {
+        previewContainer.innerHTML = `<i data-lucide="image" class="w-6 h-6 text-yellow-400"></i>`;
+      }
+      document.getElementById('btn-remove-photo')?.classList.add('hidden');
       if (window.lucide) lucide.createIcons();
-    }
-
-    function desvincularDispositivo(empId) {
-      if (esperarDatosSeguros()) return;
-      const emp = empleados.find(e => e.id === empId);
-      if (!emp) return;
-
-      if (confirm(`¿Deseas desvincular el celular y la huella de "${emp.name}"?\nEsto permitirá enlazar un nuevo celular exclusivo (1/1) y registrar una nueva huella en su próximo acceso.`)) {
-        emp.registeredDeviceTokens = [];
-        emp.registeredDeviceToken = null;
-        delete emp.credId;
-        delete emp.credPubKey;
-        delete emp.credAlg;
-        delete emp.credencialesPorEquipo;
-        limpiarDuenioLocalCelularSiCoincide(empId);
-        try {
-          const m = JSON.parse(localStorage.getItem('checkin_e1_cred_ids') || '{}') || {};
-          delete m[emp.id];
-          localStorage.setItem('checkin_e1_cred_ids', JSON.stringify(m));
-        } catch (_) {}
-
-        if (employeesRef) {
-          const clave = emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_');
-          const camposPrivados = {
-            registeredDeviceTokens: [],
-            registeredDeviceToken: null,
-            credId: null,
-            credPubKey: null,
-            credAlg: null,
-            credencialesPorEquipo: null
-          };
-          if (secretosRef) secretosRef.child(clave).update(camposPrivados);
-          employeesRef.child(clave).update(camposPrivados);
-        }
-
-        guardarEmpleadosLocal();
-        renderEmployeesTable();
-        renderEmployeeSelect();
-        showToast('Equipo Desvinculado', `Se liberó el equipo de ${emp.name}.`, 'info');
-      }
-    }
-
-    async function guardarEmpleado(e) {
-      e.preventDefault();
-      if (esperarDatosSeguros()) return;
-      if (!verificarAdminFirebase()) return;
-      const editIndex = parseInt(document.getElementById('emp-edit-index').value);
-      const id = document.getElementById('emp-id').value.trim();
-      const name = document.getElementById('emp-name').value.trim();
-      const dept = document.getElementById('emp-dept').value.trim();
-      const fechaNacimiento = document.getElementById('emp-birth').value || null;
-      const pin = document.getElementById('emp-pin').value.trim();
-      const isAdmin = Boolean(document.getElementById('emp-is-admin')?.checked);
-      const photo = document.getElementById('emp-photo-base64').value;
-
-      if (!id || !name || !dept || !pin || pin.length < 4) {
-        alert('Todos los campos son obligatorios. El PIN debe tener al menos 4 caracteres.');
-        return;
-      }
-
-      try {
-        if (editIndex >= 0) {
-          const emp = empleados[editIndex];
-          const clave = emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_');
-          const equiposGuardados = obtenerEquiposAutorizados(emp);
-          const datosPublicos = {
-            id,
-            name,
-            dept,
-            fechaNacimiento,
-            isAdmin,
-            photo: photo || null
-          };
-          const datosSecretos = {
-            pin,
-            registeredDeviceTokens: equiposGuardados,
-            registeredDeviceToken: equiposGuardados[0] || null
-          };
-          if (emp.credId) datosSecretos.credId = emp.credId;
-          if (emp.credPubKey) datosSecretos.credPubKey = emp.credPubKey;
-          if (emp.credAlg) datosSecretos.credAlg = emp.credAlg;
-          if (emp.credencialesPorEquipo) datosSecretos.credencialesPorEquipo = emp.credencialesPorEquipo;
-
-          if (secretosRef) await secretosRef.child(clave).update(datosSecretos);
-          if (employeesRef) await employeesRef.child(clave).update(datosPublicos);
-          Object.assign(emp, datosPublicos, datosSecretos);
-          showToast('Actualizado', `Datos, foto y PIN de ${name} actualizados.`, 'success');
-        } else {
-          if (empleados.some(emp => emp.id.toLowerCase() === id.toLowerCase())) {
-            alert('Este ID de empleado ya está registrado.');
-            return;
-          }
-
-          const clave = id.replace(/[^a-zA-Z0-9]/g, '_');
-          const datosPublicos = {
-            id,
-            name,
-            dept,
-            fechaNacimiento,
-            isAdmin,
-            photo: photo || null
-          };
-          const datosSecretos = {
-            pin,
-            registeredDeviceTokens: [],
-            registeredDeviceToken: null
-          };
-
-          if (secretosRef) await secretosRef.child(clave).set(datosSecretos);
-          if (employeesRef) await employeesRef.child(clave).set(datosPublicos);
-          empleados.push(Object.assign({ _key: clave }, datosPublicos, datosSecretos));
-          showToast('Colaborador Agregado', `${name} agregado a la base de datos nube.`, 'success');
-        }
-      } catch (err) {
-        console.error('Error al guardar colaborador:', err);
-        showToast('No se pudo guardar', mensajeErrorFirebase(err), 'error');
-        return;
-      }
-
-      guardarEmpleadosLocal();
-      resetFormEmpleado();
-      renderEmployeeSelect();
-      renderEmployeesTable();
-      renderTurnosTable();
-      renderHoursTable();
-    }
-
-    function prepararEdicionEmpleado(index) {
-      if (esperarDatosSeguros()) return;
-      const emp = empleados[index];
-      document.getElementById('emp-edit-index').value = index;
-      document.getElementById('emp-id').value = emp.id;
-      document.getElementById('emp-name').value = emp.name;
-      document.getElementById('emp-dept').value = emp.dept;
-      document.getElementById('emp-birth').value = emp.fechaNacimiento || '';
-      document.getElementById('emp-pin').value = emp.pin || '';
-      const chkAdmin = document.getElementById('emp-is-admin');
-      if (chkAdmin) chkAdmin.checked = Boolean(emp.isAdmin);
-      document.getElementById('emp-photo-base64').value = emp.photo || '';
-      
-      const preview = document.getElementById('emp-photo-preview-container');
-      if (emp.photo) {
-        preview.innerHTML = `<img src="${emp.photo}" class="w-full h-full object-cover">`;
-        document.getElementById('btn-remove-photo').classList.remove('hidden');
-      } else {
-        preview.innerHTML = `<i data-lucide="image" class="w-6 h-6 text-yellow-400"></i>`;
-        document.getElementById('btn-remove-photo').classList.add('hidden');
-      }
-
-      document.getElementById('employee-form-title').innerHTML = `<i data-lucide="edit" class="w-4 h-4 text-yellow-400"></i> Editando: ${emp.name}`;
-      document.getElementById('btn-save-emp').innerText = 'Actualizar Datos';
-      document.getElementById('btn-cancel-emp-edit').classList.remove('hidden');
-      if (window.lucide) lucide.createIcons();
-    }
-
-    function resetFormEmpleado() {
-      document.getElementById('emp-edit-index').value = '-1';
-      document.getElementById('employee-form').reset();
-      const chkAdmin = document.getElementById('emp-is-admin');
-      if (chkAdmin) chkAdmin.checked = false;
-      removerFotoSeleccionada();
-      document.getElementById('employee-form-title').innerHTML = `<i data-lucide="user-plus" class="w-4 h-4 text-yellow-400"></i> Agregar Nuevo Colaborador`;
-      document.getElementById('btn-save-emp').innerText = 'Guardar Colaborador';
-      document.getElementById('btn-cancel-emp-edit').classList.add('hidden');
-      if (window.lucide) lucide.createIcons();
-    }
-
-    async function eliminarEmpleado(empId) {
-      if (!verificarAdminFirebase()) return;
-      if (confirm('¿Eliminar este colaborador del catálogo?')) {
-        const emp = empleados.find(e => e.id === empId);
-        const clave = (emp && emp._key) || empId.replace(/[^a-zA-Z0-9]/g, '_');
-        try {
-          if (secretosRef) await secretosRef.child(clave).remove();
-          if (employeesRef) await employeesRef.child(clave).remove();
-        } catch (err) {
-          console.error('Error al eliminar colaborador:', err);
-          showToast('No se pudo eliminar', mensajeErrorFirebase(err), 'error');
-          return;
-        }
-        empleados = empleados.filter(e => e.id !== empId);
-        guardarEmpleadosLocal();
-        renderEmployeeSelect();
-        renderEmployeesTable();
-        renderTurnosTable();
-        renderHoursTable();
-        showToast('Colaborador Eliminado', 'Registro eliminado de la nube.', 'info');
-      }
     }
 
     function verificarAdminFirebase() {
-      if (!auth || !auth.currentUser || auth.currentUser.isAnonymous || !adminUidVerificado || auth.currentUser.uid !== adminUidVerificado) {
-        alert('Tu sesión de administrador no está activa en Firebase. Cierra el modo administrador y vuelve a entrar con tu correo y contraseña.');
+      if (!auth || !auth.currentUser || !adminUidVerificado || auth.currentUser.uid !== adminUidVerificado) {
+        showToast('Sesión de administrador requerida', 'Sal de Modo Administrador y vuelve a entrar con tu correo y contraseña.', 'error');
         return false;
       }
       return true;
     }
 
     function mensajeErrorFirebase(err) {
-      const code = (err && err.code) || '';
-      if (code === 'PERMISSION_DENIED' || /permission_denied/i.test(String(err))) {
-        return 'Permiso denegado en Firebase. Verifica que tu cuenta tenga permiso en /admins y vuelve a entrar como administrador.';
+      if (err && (err.code === 'PERMISSION_DENIED' || /permission_denied/i.test(err.message || ''))) {
+        return 'Firebase rechazó el cambio (PERMISSION_DENIED). Revisa las Reglas de Realtime Database y que tu UID esté en el nodo admins.';
       }
-      if (!navigator.onLine) {
-        return 'Sin conexión a internet. Conéctate para guardar los cambios en la nube.';
+      return (err && err.message) ? err.message : 'Error desconocido al guardar en la nube.';
+    }
+
+    async function guardarEmpleado(e) {
+      e.preventDefault();
+      const editIndex = parseInt(document.getElementById('emp-edit-index').value);
+      const id = document.getElementById('emp-id').value.trim();
+      const name = document.getElementById('emp-name').value.trim();
+      const dept = document.getElementById('emp-dept').value.trim();
+      const pin = document.getElementById('emp-pin').value.trim();
+      const fechaNacimiento = document.getElementById('emp-birth').value || null;
+      const isAdminEmp = Boolean(document.getElementById('emp-is-admin')?.checked);
+      const photo = document.getElementById('emp-photo-base64').value || null;
+
+      if (!id || !name || !dept || !pin) {
+        alert('Por favor completa todos los campos, incluyendo el PIN del empleado.');
+        return;
       }
-      return (err && err.message) ? err.message : 'Error de conexión con Firebase.';
+
+      if (pin.length < 4) {
+        alert('El PIN del empleado debe tener al menos 4 dígitos.');
+        return;
+      }
+
+      if (!verificarAdminFirebase()) return;
+
+      const existingEmp = editIndex >= 0 ? empleados[editIndex] : null;
+      const equiposPrevios = existingEmp ? obtenerEquiposAutorizados(existingEmp) : [];
+      const empData = { 
+        id, 
+        name, 
+        dept, 
+        pin,
+        isAdmin: isAdminEmp,
+        fechaNacimiento,
+        photo: photo || (existingEmp ? existingEmp.photo || null : null),
+        registeredDeviceTokens: equiposPrevios,
+        registeredDeviceToken: equiposPrevios[0] || null,
+        credId: existingEmp ? (existingEmp.credId || null) : null,
+        credPubKey: existingEmp ? (existingEmp.credPubKey || null) : null,
+        credAlg: existingEmp ? (existingEmp.credAlg || null) : null,
+        credencialesPorEquipo: existingEmp ? (existingEmp.credencialesPorEquipo || null) : null,
+        turnoNombre: existingEmp ? (existingEmp.turnoNombre || null) : null,
+        turnoEntrada: existingEmp ? (existingEmp.turnoEntrada || null) : null,
+        turnoSalida: existingEmp ? (existingEmp.turnoSalida || null) : null,
+        turnoTolerancia: existingEmp && typeof existingEmp.turnoTolerancia === 'number' ? existingEmp.turnoTolerancia : null
+      };
+
+      if (editIndex < 0 && empleados.some(emp => emp.id === id)) {
+        alert('Ya existe un colaborador con este mismo ID.');
+        return;
+      }
+
+      const newKey = id.replace(/[^a-zA-Z0-9]/g, '_');
+      const oldKey = existingEmp ? (existingEmp._key || existingEmp.id.replace(/[^a-zA-Z0-9]/g, '_')) : null;
+      const btn = document.getElementById('btn-save-emp');
+      const btnTextoOriginal = btn ? btn.innerText : '';
+      if (btn) { btn.disabled = true; btn.innerText = 'Guardando...'; }
+
+      try {
+        if (!employeesRef) throw new Error('La base de datos no está conectada.');
+        await employeesRef.child(newKey).set(empData);
+        if (oldKey && oldKey !== newKey) {
+          await employeesRef.child(oldKey).remove();
+        }
+      } catch (err) {
+        console.error('Error al guardar empleado:', err);
+        showToast('No se pudo guardar', mensajeErrorFirebase(err), 'error');
+        if (btn) { btn.disabled = false; btn.innerText = btnTextoOriginal; }
+        return;
+      }
+
+      if (btn) { btn.disabled = false; }
+      if (editIndex >= 0) {
+        showToast('Empleado Actualizado', `Datos, foto y PIN de ${name} corregidos.`, 'success');
+      } else {
+        showToast('Colaborador Registrado', `${name} guardado con su fotografía y PIN.`, 'success');
+      }
+
+      resetFormEmpleado();
+    }
+
+    function prepararEdicionEmpleado(index) {
+      const emp = empleados[index];
+      if (!emp) return;
+
+      document.getElementById('emp-edit-index').value = index;
+      document.getElementById('emp-id').value = emp.id;
+      document.getElementById('emp-name').value = emp.name;
+      document.getElementById('emp-dept').value = emp.dept;
+      document.getElementById('emp-pin').value = emp.pin || '';
+      document.getElementById('emp-birth').value = emp.fechaNacimiento || '';
+      const isAdminCheck = document.getElementById('emp-is-admin');
+      if (isAdminCheck) isAdminCheck.checked = emp.isAdmin === true;
+      document.getElementById('emp-photo-base64').value = emp.photo || '';
+
+      const previewContainer = document.getElementById('emp-photo-preview-container');
+      if (previewContainer) {
+        if (emp.photo) {
+          previewContainer.innerHTML = `<img src="${emp.photo}" class="w-full h-full object-cover">`;
+          document.getElementById('btn-remove-photo')?.classList.remove('hidden');
+        } else {
+          previewContainer.innerHTML = `<i data-lucide="image" class="w-6 h-6 text-yellow-400"></i>`;
+          document.getElementById('btn-remove-photo')?.classList.add('hidden');
+        }
+      }
+
+      document.getElementById('employee-form-title').innerHTML = `
+        <i data-lucide="edit" class="w-4 h-4 text-yellow-400"></i>
+        Corregir / Editar Colaborador
+      `;
+      document.getElementById('btn-save-emp').innerText = 'Guardar Cambios';
+      document.getElementById('btn-save-emp').className = 'flex-1 bg-yellow-400 hover:bg-yellow-300 text-zinc-950 font-black py-2.5 rounded-lg text-xs transition';
+      document.getElementById('btn-cancel-emp-edit').classList.remove('hidden');
+
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function resetFormEmpleado() {
+      document.getElementById('employee-form').reset();
+      document.getElementById('emp-edit-index').value = '-1';
+      document.getElementById('emp-photo-base64').value = '';
+      const isAdminCheck = document.getElementById('emp-is-admin');
+      if (isAdminCheck) isAdminCheck.checked = false;
+      removerFotoSeleccionada();
+
+      document.getElementById('employee-form-title').innerHTML = `
+        <i data-lucide="user-plus" class="w-4 h-4 text-yellow-400"></i>
+        Agregar Nuevo Colaborador
+      `;
+      document.getElementById('btn-save-emp').innerText = 'Guardar Colaborador';
+      document.getElementById('btn-save-emp').className = 'flex-1 bg-yellow-400 hover:bg-yellow-300 text-zinc-950 font-black py-2.5 rounded-lg text-xs transition';
+      document.getElementById('btn-cancel-emp-edit').classList.add('hidden');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    async function eliminarEmpleado(empId) {
+      const emp = empleados.find(e => e.id === empId);
+      const nombre = emp ? emp.name : empId;
+      if (!confirm(`¿Seguro que deseas eliminar a ${nombre}? Esta acción lo borra también de la nube.`)) return;
+      if (!verificarAdminFirebase()) return;
+
+      try {
+        if (!employeesRef) throw new Error('La base de datos no está conectada.');
+        const llaves = new Set();
+        if (emp && emp._key) llaves.add(emp._key);
+        llaves.add(String(empId).replace(/[^a-zA-Z0-9]/g, '_'));
+
+        const snap = await employeesRef.once('value');
+        const val = snap.val() || {};
+        Object.keys(val).forEach(k => {
+          if (val[k] && val[k].id === empId) llaves.add(k);
+        });
+
+        const updates = {};
+        llaves.forEach(k => { updates[k] = null; });
+        await employeesRef.update(updates);
+      } catch (err) {
+        console.error('Error al eliminar empleado:', err);
+        showToast('No se pudo eliminar', mensajeErrorFirebase(err), 'error');
+        return;
+      }
+
+      showToast('Eliminado', 'Colaborador removido de la lista.', 'info');
+    }
+
+    function desvincularDispositivo(empId) {
+      if (confirm('¿Deseas desvincular los equipos (laptop/celular) de este colaborador para que pueda asociar nuevos?')) {
+        const emp = empleados.find(e => e.id === empId);
+        if (emp) {
+          emp.registeredDeviceTokens = [];
+          emp.registeredDeviceToken = null;
+          emp.credId = null;
+          emp.credPubKey = null;
+          emp.credAlg = null;
+          emp.credencialesPorEquipo = null;
+
+          localStorage.setItem('checkin_e1_employees', JSON.stringify(empleados));
+          if (employeesRef) {
+            employeesRef.child(emp._key || empId.replace(/[^a-zA-Z0-9]/g, '_')).update({
+              registeredDeviceTokens: null,
+              registeredDeviceToken: null,
+              credId: null,
+              credPubKey: null,
+              credAlg: null,
+              credencialesPorEquipo: null
+            });
+          }
+          renderEmployeesTable();
+          if (selectedEmployeeId === empId) onSelectEmployee();
+          showToast('Desvinculado', 'Equipos desasociados correctamente.', 'info');
+        }
+      }
     }
 
     async function cambiarPasswordAdmin() {
-      const nueva = document.getElementById('new-pin-input').value.trim();
-      if (nueva.length < 8) {
-        alert('La nueva contraseña debe tener al menos 8 caracteres.');
+      const nueva = document.getElementById('new-pin-input').value;
+      if (!nueva || nueva.length < 8) {
+        alert('La contraseña de Administrador debe tener al menos 8 caracteres.');
         return;
       }
-      if (!auth || !auth.currentUser || auth.currentUser.isAnonymous) {
-        alert('Debes haber iniciado sesión como administrador.');
+      if (!auth || !auth.currentUser || !adminUidVerificado || auth.currentUser.uid !== adminUidVerificado) {
+        alert('Necesitas iniciar sesión como administrador.');
         return;
       }
       try {
         await auth.currentUser.updatePassword(nueva);
         document.getElementById('new-pin-input').value = '';
-        showToast('Contraseña Actualizada', 'Tu contraseña de administrador se cambió correctamente.', 'success');
+        showToast('Contraseña actualizada', 'La nueva contraseña de administrador quedó guardada.', 'success');
       } catch (err) {
         if (err && err.code === 'auth/requires-recent-login') {
-          alert('Por seguridad, cierra sesión de administrador, vuelve a entrar e inténtalo de nuevo.');
+          alert('Por seguridad, cierra la sesión de admin, vuelve a entrar y repite el cambio.');
         } else {
-          alert('No se pudo cambiar la contraseña: ' + (err && err.message ? err.message : err));
+          alert('No se pudo cambiar la contraseña: ' + (err && err.message ? err.message : 'error'));
         }
       }
     }
 
-    async function borrarTodoElHistorial() {
-      if (!verificarAdminFirebase()) return;
-      if (confirm('⚠️ ADVERTENCIA: ¿Borrar TODOS los registros de asistencia en todos los dispositivos?')) {
-        try {
-          if (historyRef) await historyRef.remove();
-        } catch (err) {
-          console.error('Error al borrar historial:', err);
-          showToast('No se pudo borrar', mensajeErrorFirebase(err), 'error');
-          return;
-        }
+    function borrarTodoElHistorial() {
+      if (confirm('¿Estás completamente seguro de borrar todo el historial de marcas en la nube? Esta acción no se puede deshacer.')) {
         historial = [];
         localStorage.removeItem('checkin_e1_history');
         guardarColaOffline([]);
+        if (historyRef) {
+          historyRef.remove();
+        }
         renderHistoryTable();
         renderHoursTable();
         actualizarEstadoBotonesEventos();
-        showToast('Base de Datos Limpiada', 'Todos los registros en nube y local han sido eliminados.', 'error');
+        showToast('Historial Limpio', 'Se borraron todos los marcajes.', 'info');
       }
     }
 
-    let toastTimeout;
-    function showToast(title, msg, type = 'success') {
+    function showToast(title, message, type = 'success') {
       const toast = document.getElementById('toast');
-      const titleEl = document.getElementById('toast-title');
-      const msgEl = document.getElementById('toast-msg');
+      const icon = document.getElementById('toast-icon');
+      if (!toast || !icon) return;
 
-      titleEl.innerText = title;
-      msgEl.innerText = msg;
-
-      toast.classList.remove('border-l-yellow-400', 'border-l-rose-500', 'border-l-zinc-400');
+      document.getElementById('toast-title').innerText = title;
+      document.getElementById('toast-msg').innerText = message;
 
       if (type === 'success') {
-        toast.classList.add('border-l-yellow-400');
+        toast.className = toast.className.replace(/border-l-\S+/, 'border-l-yellow-400');
+        icon.className = 'w-6 h-6 text-yellow-400';
       } else if (type === 'error') {
-        toast.classList.add('border-l-rose-500');
+        toast.className = toast.className.replace(/border-l-\S+/, 'border-l-rose-500');
+        icon.className = 'w-6 h-6 text-rose-400';
       } else {
-        toast.classList.add('border-l-zinc-400');
+        toast.className = toast.className.replace(/border-l-\S+/, 'border-l-amber-400');
+        icon.className = 'w-6 h-6 text-amber-400';
       }
 
       toast.classList.remove('translate-x-full', 'opacity-0');
-      clearTimeout(toastTimeout);
-      toastTimeout = setTimeout(() => {
+      
+      setTimeout(() => {
         toast.classList.add('translate-x-full', 'opacity-0');
-      }, 4500);
+      }, 3500);
     }
   </script>
 </body>
